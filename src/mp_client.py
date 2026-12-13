@@ -41,7 +41,7 @@ class WeChatMPClient:
         
         try:
             response = requests.get(url, params=params, timeout=10)
-            data = response.json()
+            data = self._decode(response)
             
             if data.get('errcode') is None or data.get('errcode') == 0:
                 self.access_token = data['access_token']
@@ -55,9 +55,27 @@ class WeChatMPClient:
             self.logger.error(f"❌ 请求失败: {e}")
             return None
             
+    @staticmethod
+    def _decode(response) -> Dict:
+        """微信返回 Content-Type: text/plain，requests 会按 ISO-8859-1 解码导致中文乱码，
+        必须显式用 UTF-8 解析响应体。"""
+        return json.loads(response.content.decode('utf-8'))
+    
+    @staticmethod
+    def _payload(data) -> bytes:
+        """微信不解析请求体里的 \\uXXXX 转义，必须以 UTF-8 原文发送。"""
+        return json.dumps(data, ensure_ascii=False).encode('utf-8')
+    
+    def _send(self, method: str, url: str, params: dict, data=None, as_json: bool = True):
+        headers = {'Content-Type': 'application/json; charset=utf-8'} if as_json else None
+        body = self._payload(data) if (as_json and data is not None) else data
+        if method.upper() == 'GET':
+            return requests.get(url, params=params, timeout=30)
+        return requests.post(url, params=params, data=body, headers=headers, timeout=30)
+    
     def _request(self, method: str, url: str, params=None, data=None, json=True) -> Dict:
         """通用请求方法"""
-        if not self.access_token:
+        if not self.access_token or time.time() >= self.token_expires_at:
             self.get_access_token()
             
         if params is None:
@@ -65,32 +83,18 @@ class WeChatMPClient:
         params['access_token'] = self.access_token
         
         try:
-            if method.upper() == 'GET':
-                response = requests.get(url, params=params, timeout=30)
-            else:
-                if json:
-                    response = requests.post(url, params=params, json=data, timeout=30)
-                else:
-                    response = requests.post(url, params=params, data=data, timeout=30)
-                    
-            result = response.json()
+            response = self._send(method, url, params, data, json)
+            result = self._decode(response)
             
-            if result.get('errcode') == 0:
+            if result.get('errcode') in (None, 0):
                 return result
             elif result.get('errcode') == 40001:  # token 失效
                 self.logger.info("🔄 Token 失效，刷新重试...")
                 self.access_token = None
                 self.get_access_token()
                 params['access_token'] = self.access_token
-                # 重试一次
-                if method.upper() == 'GET':
-                    response = requests.get(url, params=params, timeout=30)
-                else:
-                    if json:
-                        response = requests.post(url, params=params, json=data, timeout=30)
-                    else:
-                        response = requests.post(url, params=params, data=data, timeout=30)
-                return response.json()
+                response = self._send(method, url, params, data, json)
+                return self._decode(response)
             else:
                 self.logger.error(f"❌ API 请求失败: {result}")
                 return result
@@ -118,7 +122,7 @@ class WeChatMPClient:
         
         result = self._request('POST', url, data=data)
         
-        if result.get('errcode') == 0:
+        if result.get('errcode') in (None, 0):
             self.logger.info(f"✅ 草稿创建成功，media_id: {result.get('media_id')}")
             return result
         else:
@@ -157,15 +161,15 @@ class WeChatMPClient:
     def upload_image(self, image_path: str) -> Dict:
         """上传图片素材"""
         url = "https://api.weixin.qq.com/cgi-bin/media/uploadimg"
-        params = {'access_token': self.access_token}
+        params = {'access_token': self.get_access_token()}
         
         try:
             with open(image_path, 'rb') as f:
                 files = {'media': f}
                 response = requests.post(url, params=params, files=files, timeout=60)
-                result = response.json()
+                result = self._decode(response)
                 
-            if result.get('errcode') == 0:
+            if result.get('errcode') in (None, 0) or result.get('url'):
                 self.logger.info(f"✅ 图片上传成功: {result.get('url')}")
                 return result
             else:
@@ -176,21 +180,23 @@ class WeChatMPClient:
             return {'errcode': -1, 'errmsg': str(e)}
             
     def upload_thumb(self, thumb_path: str) -> Dict:
-        """上传封面图片素材"""
-        url = "https://api.weixin.qq.com/cgi-bin/media/upload"
+        """上传封面图片素材（草稿箱 thumb_media_id 需来自永久图片素材）"""
+        url = "https://api.weixin.qq.com/cgi-bin/material/add_material"
         params = {
-            'access_token': self.access_token,
-            'type': 'thumb'
+            'access_token': self.get_access_token(),
+            'type': 'image'
         }
         
         try:
             with open(thumb_path, 'rb') as f:
                 files = {'media': f}
                 response = requests.post(url, params=params, files=files, timeout=60)
-                result = response.json()
+                result = self._decode(response)
                 
-            if result.get('errcode') == 0:
-                self.logger.info(f"✅ 封面上传成功, media_id: {result.get('media_id')}")
+            if result.get('errcode') == 0 or result.get('media_id'):
+                media_id = result.get('media_id') or result.get('thumb_media_id')
+                result['media_id'] = media_id
+                self.logger.info(f"✅ 封面上传成功, media_id: {media_id}")
                 return result
             else:
                 self.logger.error(f"❌ 封面上传失败: {result}")
@@ -214,17 +220,22 @@ class WeChatMPClient:
         }
         result = self._request('POST', url, data=data)
         
-        if result.get('errcode') == 0:
-            self.logger.info(f"✅ 发布成功，msg_id: {result.get('msg_id')}")
+        if result.get('errcode') in (None, 0):
+            self.logger.info(f"✅ 发布任务提交成功: {result.get('publish_id')}")
+        elif result.get('errcode') == 48001:
+            self.logger.error(
+                "❌ 发布接口未授权(48001)：自2025年7月起，个人主体账号已回收 freepublish 权限。"
+                "草稿已就绪，请到 mp.weixin.qq.com 后台手动发布。"
+            )
         else:
             self.logger.error(f"❌ 发布失败: {result}")
             
         return result
         
-    def get_publish_status(self, msg_id: str) -> Dict:
-        """获取发布状态"""
+    def get_publish_status(self, publish_id) -> Dict:
+        """查询发布任务状态"""
         url = "https://api.weixin.qq.com/cgi-bin/freepublish/get"
-        data = {'msg_id': msg_id}
+        data = {'publish_id': publish_id}
         return self._request('POST', url, data=data)
     
     # ============== 数据接口 ==============

@@ -12,9 +12,10 @@ from apscheduler.triggers.interval import IntervalTrigger
 class PublishScheduler:
     """定时发布调度器"""
     
-    def __init__(self, publisher, config: dict):
+    def __init__(self, publisher, config: dict, browser_publisher=None):
         self.publisher = publisher
         self.config = config
+        self.browser_publisher = browser_publisher
         self.logger = logging.getLogger('Scheduler')
         self.scheduler = BlockingScheduler()
         
@@ -40,29 +41,53 @@ class PublishScheduler:
         
         # 获取发布设置
         publish_config = self.config.get('publish', {})
+        browser_config = self.config.get('browser_publish', {})
         auto_publish = publish_config.get('immediate_publish', False)
-        
+        use_browser = (
+            auto_publish
+            and self.browser_publisher is not None
+            and browser_config.get('enabled', False)
+        )
+
         for md_file in md_files:
             md_path = os.path.join(articles_dir, md_file)
             try:
-                result = self.publisher.create_article_from_file(md_path, auto_publish)
-                
-                if result.get('errcode') == 0:
-                    # 发布成功后移动到已发布目录
-                    published_dir = os.path.join(
-                        os.path.dirname(articles_dir), 
-                        'published'
-                    )
-                    os.makedirs(published_dir, exist_ok=True)
-                    
-                    # 添加时间戳
-                    new_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{md_file}"
-                    os.rename(md_path, os.path.join(published_dir, new_name))
-                    
-                    self.logger.info(f"✅ 已发布: {md_file}")
-                else:
-                    self.logger.error(f"❌ 发布失败: {md_file}, {result}")
-                    
+                # 先只写草稿（API 发表对个人主体已 48001，统一走草稿 + 浏览器发表）
+                result = self.publisher.create_article_from_file(md_path, auto_publish=False)
+
+                if not (result.get('errcode') in (None, 0) and result.get('media_id')):
+                    self.logger.error(f"❌ 处理失败: {md_file}, {result}")
+                    continue
+
+                published = False
+                if auto_publish:
+                    if use_browser:
+                        pub = self.browser_publisher.publish_draft(title=result.get('title'))
+                        published = pub.get('status') == 'published'
+                        if published:
+                            self.logger.info(f"✅ 浏览器发表成功: {result.get('title')}")
+                        else:
+                            self.logger.warning(
+                                f"⚠️ 浏览器发表未完成({pub.get('status')}): "
+                                f"{result.get('title')} | {pub.get('message', '')}"
+                            )
+                    else:
+                        pub = self.publisher.client.publish(result['media_id'])
+                        published = pub.get('errcode') in (None, 0)
+
+                target_dir = os.path.join(
+                    os.path.dirname(articles_dir),
+                    'published' if published else 'drafted',
+                )
+                os.makedirs(target_dir, exist_ok=True)
+
+                # 添加时间戳
+                new_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{md_file}"
+                os.rename(md_path, os.path.join(target_dir, new_name))
+
+                if not published:
+                    self.logger.info(f"✅ 已生成草稿: {md_file}")
+
             except Exception as e:
                 self.logger.error(f"❌ 处理异常: {md_file}, {e}")
                 

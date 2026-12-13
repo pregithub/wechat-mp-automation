@@ -20,6 +20,7 @@ wheels/
 .installed.cfg
 *.egg
 venv/
+.venv/
 ENV/
 env/
 
@@ -44,3 +45,11 @@ config/config.yaml
 
 # Articles
 articles/published/
+articles/drafted/
+
+# 封面素材缓存
+assets/cover_cache.json
+
+# 运行产物截图
+*.png
+!assets/default_cover.jpg

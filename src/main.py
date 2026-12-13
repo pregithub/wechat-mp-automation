@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from mp_client import WeChatMPClient
 from publisher import ArticlePublisher
 from scheduler import PublishScheduler
+from browser_publisher import BrowserPublisher
 
 # 配置路径
 BASE_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -29,7 +30,10 @@ def setup_logging(config):
     log_dir = os.path.join(BASE_DIR, 'logs')
     os.makedirs(log_dir, exist_ok=True)
     
-    log_file = os.path.join(log_dir, config['logging']['file'])
+    log_file = config['logging'].get('file', 'mp_publisher.log')
+    if not os.path.isabs(log_file):
+        log_file = os.path.join(BASE_DIR, log_file)
+    os.makedirs(os.path.dirname(log_file), exist_ok=True)
     
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
@@ -103,7 +107,11 @@ def main():
     if features.get('scheduled_publish', False):
         # 启动调度器
         publisher = ArticlePublisher(client, config)
-        scheduler = PublishScheduler(publisher, config)
+        browser_publisher = None
+        if config.get('browser_publish', {}).get('enabled'):
+            browser_publisher = BrowserPublisher(config)
+            print(f"\n🌐 浏览器发表已启用（bsk）")
+        scheduler = PublishScheduler(publisher, config, browser_publisher)
         
         print(f"\n⏰ 定时发布已启用")
         print(f"   - 发布时间: {config['publish']['send_time']}")

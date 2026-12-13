@@ -5,6 +5,7 @@
 
 import os
 import re
+import json
 import logging
 import markdown
 from datetime import datetime
@@ -54,19 +55,89 @@ class ArticlePublisher:
         
         return f"<html><head><meta charset='utf-8'>{style}</head><body>{html}</body></html>"
     
+    def _ensure_cover(self, article: Dict) -> Dict:
+        """封面必填：未提供时回退到默认封面素材"""
+        if article.get('thumb_media_id'):
+            return article
+        
+        default_cover = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            'assets', 'default_cover.jpg'
+        )
+        if not os.path.exists(default_cover):
+            self.logger.error("❌ 缺少封面素材，且未找到 assets/default_cover.jpg")
+            return article
+        
+        cache_file = os.path.join(os.path.dirname(default_cover), 'cover_cache.json')
+        cached = ''
+        if os.path.exists(cache_file):
+            try:
+                with open(cache_file, 'r', encoding='utf-8') as f:
+                    cached = json.load(f).get('thumb_media_id', '')
+            except Exception:
+                cached = ''
+        
+        if cached:
+            article['thumb_media_id'] = cached
+            return article
+        
+        result = self.client.upload_thumb(default_cover)
+        if result.get('media_id'):
+            article['thumb_media_id'] = result['media_id']
+            try:
+                with open(cache_file, 'w', encoding='utf-8') as f:
+                    json.dump({'thumb_media_id': result['media_id']}, f)
+            except Exception:
+                pass
+        else:
+            self.logger.error(f"❌ 默认封面上传失败: {result}")
+        return article
+    
+    @staticmethod
+    def _units(text: str) -> int:
+        """微信按「非ASCII=2、ASCII=1」计长"""
+        return sum(2 if ord(ch) > 127 else 1 for ch in (text or ''))
+    
+    @classmethod
+    def _truncate_units(cls, text: str, max_units: int) -> str:
+        """按微信计长规则截断，避免切断多字节字符"""
+        text = text or ''
+        if cls._units(text) <= max_units:
+            return text
+        out, used = [], 0
+        for ch in text:
+            w = 2 if ord(ch) > 127 else 1
+            if used + w > max_units:
+                break
+            out.append(ch)
+            used += w
+        return ''.join(out).rstrip()
+    
+    def _normalize(self, article: Dict) -> Dict:
+        """按微信字段长度限制规范化（实测：title≤128、digest≤240、author≤16）"""
+        article['title'] = self._truncate_units(article.get('title', ''), 128)
+        article['digest'] = self._truncate_units(article.get('digest', ''), 240)
+        article['author'] = self._truncate_units(article.get('author', ''), 16)
+        article['content_source_url'] = article.get('content_source_url', '') or ''
+        article['show_cover_pic'] = int(article.get('show_cover_pic', 1) or 0)
+        return article
+    
     def parse_article_from_md(self, md_path: str) -> Dict:
         """从 Markdown 文件解析文章"""
         with open(md_path, 'r', encoding='utf-8') as f:
             content = f.read()
             
         # 解析 YAML 头部
+        defaults = self.config.get('publish', {}).get('default', {})
         article = {
             'title': '',
-            'author': self.config.get('default', {}).get('author', '杨教练'),
+            'author': defaults.get('author', '杨教练'),
             'content': '',
-            'digest': self.config.get('default', {}).get('digest', ''),
-            'content_source_url': self.config.get('default', {}).get('content_source_url', ''),
-            'show_cover_pic': self.config.get('default', {}).get('show_cover_pic', 1),
+            'digest': defaults.get('digest', ''),
+            'content_source_url': defaults.get('content_source_url', ''),
+            'show_cover_pic': defaults.get('show_cover_pic', 1),
+            'need_open_comment': int(defaults.get('need_open_comment', 0) or 0),
+            'only_fans_can_comment': int(defaults.get('only_fans_can_comment', 0) or 0),
             'thumb_media_id': ''
         }
         
@@ -97,7 +168,7 @@ class ArticlePublisher:
             cover_path = cover_match.group(1).strip()
             # 上传封面
             thumb_result = self.client.upload_thumb(cover_path)
-            if thumb_result.get('errcode') == 0:
+            if thumb_result.get('media_id'):
                 article['thumb_media_id'] = thumb_result.get('media_id')
                 
         # 移除 YAML 头部和元信息，保留正文
@@ -138,15 +209,18 @@ class ArticlePublisher:
         self.logger.info(f"✍️  作者: {article['author']}")
         
         # 创建草稿
-        draft_result = self.client.create_draft([article])
+        draft_result = self.client.create_draft([self._ensure_cover(self._normalize(article))])
         
         if draft_result.get('errcode') == 0:
             media_id = draft_result.get('media_id')
             self.logger.info(f"✅ 草稿创建成功: {media_id}")
+            draft_result['title'] = article['title']
+            draft_result['author'] = article['author']
             
             # 如果需要直接发布
             if auto_publish or self.config.get('publish', {}).get('immediate_publish', False):
                 publish_result = self.client.publish(media_id)
+                publish_result['title'] = article['title']
                 return publish_result
                 
             return draft_result
@@ -156,20 +230,23 @@ class ArticlePublisher:
     def create_article_from_content(self, title: str, content: str, author: str = None, 
                                      digest: str = None, cover_path: str = None) -> Dict:
         """从内容创建文章"""
+        defaults = self.config.get('publish', {}).get('default', {})
         article = {
             'title': title,
-            'author': author or self.config.get('default', {}).get('author', '杨教练'),
+            'author': author or defaults.get('author', '杨教练'),
             'content': self.markdown_to_html(content),
             'digest': digest or '',
             'content_source_url': '',
             'show_cover_pic': 1,
+            'need_open_comment': int(defaults.get('need_open_comment', 0) or 0),
+            'only_fans_can_comment': int(defaults.get('only_fans_can_comment', 0) or 0),
             'thumb_media_id': ''
         }
         
         # 上传封面
         if cover_path and os.path.exists(cover_path):
             thumb_result = self.client.upload_thumb(cover_path)
-            if thumb_result.get('errcode') == 0:
+            if thumb_result.get('media_id'):
                 article['thumb_media_id'] = thumb_result.get('media_id')
                 
         # 自动生成摘要
@@ -178,7 +255,7 @@ class ArticlePublisher:
             article['digest'] = plain_text[:120] + '...' if len(plain_text) > 120 else plain_text
             
         # 创建草稿
-        return self.client.create_draft([article])
+        return self.client.create_draft([self._ensure_cover(self._normalize(article))])
         
     def batch_publish(self, articles_dir: str, auto_publish: bool = False) -> List[Dict]:
         """批量发布文章"""

@@ -30,6 +30,19 @@ publish:
     need_open_comment: 0  # 是否开启评论
     only_fans_can_comment: 0  # 是否只有粉丝可以评论
 
+# 浏览器兜底发表（bsk）
+# 个人主体账号 freepublish API 已 48001，改用真实浏览器后台「发表」
+browser_publish:
+  enabled: false
+  # 公众号后台 token（登录后 URL 中的 token 参数）
+  token: ""
+  draft_list_url: "https://mp.weixin.qq.com/cgi-bin/appmsg?begin=0&count=10&type=77&action=list_card&token={token}&lang=zh_CN"
+  publish_record_url: "https://mp.weixin.qq.com/cgi-bin/appmsgpublish?sub=list&begin=0&count=10&token={token}&lang=zh_CN"
+  # 触发「微信验证」扫码时最长等待秒数；超时则文章留草稿箱，返回 need_scan
+  qr_wait_seconds: 180
+  action_timeout: 45
+  settle_seconds: 1.5
+
 # 文章模板
 article_template:
   title: "{title}"
