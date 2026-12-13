@@ -1,0 +1,51 @@
+# 微信公众号 API 配置
+# 请在 https://mp.weixin.qq.com/ 注册并获取配置
+
+# 公众号凭证
+app_id: ""          # 公众号 AppID (必填)
+app_secret: ""      # 公众号 AppSecret (必填)
+
+# 公众号信息
+account_name: "极境领航"
+
+# 功能开关
+features:
+  auto_publish: true        # 自动发布到草稿箱
+  scheduled_publish: true   # 定时发布
+  image_upload: true        # 图片上传
+  data_analysis: true       # 数据分析
+
+# 发布设置
+publish:
+  # 定时发布时间 (每天)
+  send_time: "08:00"
+  # 是否直接发布 false=仅保存到草稿箱
+  immediate_publish: false
+  # 文章默认设置
+  default:
+    author: "杨教练"
+    content_source_url: ""
+    digest: ""  # 摘要，留空则自动提取
+    show_cover_pic: 1  # 是否显示封面图
+    need_open_comment: 0  # 是否开启评论
+    only_fans_can_comment: 0  # 是否只有粉丝可以评论
+
+# 文章模板
+article_template:
+  title: "{title}"
+  author: "杨教练"
+  content: "{content}"
+  digest: ""
+
+# 定时任务配置
+scheduler:
+  enabled: true
+  # 检查待发布文章的时间间隔 (分钟)
+  check_interval: 60
+
+# 日志配置
+logging:
+  level: "INFO"
+  file: "logs/mp_publisher.log"
+  max_bytes: 10485760  # 10MB
+  backup_count: 5
