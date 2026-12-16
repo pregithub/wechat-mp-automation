@@ -53,3 +53,7 @@ assets/cover_cache.json
 # 运行产物截图
 *.png
 !assets/default_cover.jpg
+
+# Auth files
+data/auth/
+data/output/
